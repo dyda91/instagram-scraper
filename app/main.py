@@ -9,7 +9,7 @@ SCRAPEDO_URL = "https://api.scrape.do/"
 
 
 # =========================================================
-# EXTRAIR USERNAME
+# EXTRAI USERNAME
 # =========================================================
 def extract_username(username: str = None, url: str = None):
 
@@ -32,9 +32,9 @@ def extract_username(username: str = None, url: str = None):
 
 
 # =========================================================
-# FETCH HTML
+# FETCH JSON (AGORA CORRETO)
 # =========================================================
-def fetch_html(username: str, token: str):
+def fetch_json(username: str, token: str):
 
     target = f"https://i.instagram.com/api/v1/users/web_profile_info/?username={username}"
 
@@ -45,9 +45,7 @@ def fetch_html(username: str, token: str):
     )
 
     headers = {
-        "User-Agent": (
-            "Instagram 275.0.0.27.98 Android"
-        ),
+        "User-Agent": "Instagram 275.0.0.27.98 Android",
         "X-IG-App-ID": "936619743392459"
     }
 
@@ -63,39 +61,64 @@ def fetch_html(username: str, token: str):
             detail=r.text[:500]
         )
 
-    return r.text
+    try:
+        return r.json()
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Resposta não é JSON válido"
+        )
 
 
 # =========================================================
-# EXTRAIR POSTS
+# EXTRAI POSTS (CORRIGIDO)
 # =========================================================
-def extract_codes(html: str, amount: int):
+def extract_posts(data: dict, amount: int):
 
-    matches = re.findall(
-        r'"shortcode":"([A-Za-z0-9_-]+)"',
-        html
-    )
+    try:
+        edges = data["data"]["user"]["edge_owner_to_timeline_media"]["edges"]
+    except Exception:
+        return []
 
-    seen = set()
-    clean = []
+    results = []
 
-    for m in matches:
+    for edge in edges[:amount]:
 
-        if m not in seen:
-            seen.add(m)
-            clean.append(m)
+        node = edge["node"]
 
-    return [
-        {
-            "code": c,
-            "link": f"https://www.instagram.com/p/{c}/"
-        }
-        for c in clean[:amount]
-    ]
+        # mídia (imagem ou vídeo)
+        media_url = None
+
+        if node.get("is_video"):
+            media_url = node.get("video_url") or node.get("display_url")
+        else:
+            media_url = node.get("display_url")
+
+        caption = ""
+
+        try:
+            caption_edges = node.get("edge_media_to_caption", {}).get("edges", [])
+            if caption_edges:
+                caption = caption_edges[0]["node"]["text"]
+        except:
+            caption = ""
+
+        results.append({
+            "id": node.get("id"),
+            "shortcode": node.get("shortcode"),
+            "caption": caption,
+            "media": media_url,
+            "is_video": node.get("is_video", False),
+            "likes": node.get("edge_liked_by", {}).get("count", 0),
+            "comments": node.get("edge_media_to_comment", {}).get("count", 0),
+            "url": f"https://www.instagram.com/p/{node.get('shortcode')}/"
+        })
+
+    return results
 
 
 # =========================================================
-# POSTS
+# ENDPOINT POSTS
 # =========================================================
 @app.get("/posts")
 def posts(
@@ -105,20 +128,11 @@ def posts(
     token: str = Query(...)
 ):
 
-    username_final = extract_username(
-        username,
-        url
-    )
+    username_final = extract_username(username, url)
 
-    html = fetch_html(
-        username_final,
-        token
-    )
+    data = fetch_json(username_final, token)
 
-    posts = extract_codes(
-        html,
-        amount
-    )
+    posts = extract_posts(data, amount)
 
     return {
         "username": username_final,
@@ -137,18 +151,12 @@ def debug(
     token: str = Query(...)
 ):
 
-    username_final = extract_username(
-        username,
-        url
-    )
+    username_final = extract_username(username, url)
 
-    html = fetch_html(
-        username_final,
-        token
-    )
+    data = fetch_json(username_final, token)
 
     return {
         "username": username_final,
-        "size": len(html),
-        "sample": html[:1500]
+        "keys": list(data.keys()) if isinstance(data, dict) else None,
+        "sample": str(data)[:1500]
     }
